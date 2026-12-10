@@ -1,4 +1,8 @@
 use clap::Parser;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod matcher;
 mod worker;
@@ -63,6 +67,11 @@ fn main() {
         }
     };
 
+    if args.workers == 0 {
+        eprintln!("error: workers must be at least 1");
+        std::process::exit(2);
+    }
+
     println!("Searching : npub1{}...", args.target);
     println!("Workers   : {}", args.workers);
     if args.verbose {
@@ -70,14 +79,138 @@ fn main() {
     }
     println!();
 
-    match worker::search(&target, &mask) {
+    let done = Arc::new(AtomicBool::new(false));
+    let counters = Arc::new(
+        (0..args.workers)
+            .map(|_| AtomicU64::new(0))
+            .collect::<Vec<_>>(),
+    );
+    let (result_sender, result_receiver) = mpsc::channel();
+    let start = Instant::now();
+    let mut last_reported = 0u64;
+    let report_every = if args.verbose { 1_000 } else { 1_000_000 };
+
+    let result = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(args.workers);
+        for worker_id in 0..args.workers {
+            let worker_done = Arc::clone(&done);
+            let worker_counters = Arc::clone(&counters);
+            let worker_sender = result_sender.clone();
+            let worker_target = &target;
+            let worker_mask = &mask;
+            handles.push(scope.spawn(move || {
+                worker::run(
+                    worker_id,
+                    worker_target,
+                    worker_mask,
+                    worker_done,
+                    worker_counters,
+                    worker_sender,
+                );
+            }));
+        }
+        drop(result_sender);
+
+        while !done.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(500));
+            let total: u64 = counters
+                .iter()
+                .map(|counter| counter.load(Ordering::Relaxed))
+                .sum();
+            if total.saturating_sub(last_reported) >= report_every {
+                let elapsed = start.elapsed().as_secs_f64();
+                let rate = if elapsed > 0.0 {
+                    total as f64 / elapsed
+                } else {
+                    0.0
+                };
+                if args.verbose {
+                    let per_worker = counters
+                        .iter()
+                        .enumerate()
+                        .map(|(i, count)| format!("w{}: {}", i + 1, count.load(Ordering::Relaxed)))
+                        .collect::<Vec<_>>()
+                        .join("  |  ");
+                    println!(
+                        "{} — tried {} keys  ({}/s)\n  {per_worker}\n",
+                        clock_hms(),
+                        format_count(total),
+                        rate as u64
+                    );
+                } else {
+                    println!(
+                        "{} — tried {} keys so far",
+                        clock_hms(),
+                        format_count(total)
+                    );
+                }
+                last_reported = total;
+            }
+        }
+
+        for handle in handles {
+            if handle.join().is_err() {
+                return Err("a worker thread panicked".to_string());
+            }
+        }
+        result_receiver
+            .recv()
+            .map_err(|error| format!("failed to receive worker result: {error}"))?
+    });
+
+    let elapsed = start.elapsed().as_secs_f64();
+    let total: u64 = counters
+        .iter()
+        .map(|counter| counter.load(Ordering::Relaxed))
+        .sum();
+    let per_worker = counters
+        .iter()
+        .enumerate()
+        .map(|(i, count)| format!("w{}: {}", i + 1, count.load(Ordering::Relaxed)))
+        .collect::<Vec<_>>()
+        .join("  |  ");
+
+    match result {
         Ok((npub, nsec)) => {
+            println!("\nFound after {} total attempts!", format_count(total));
+            println!("  {per_worker}\n");
             println!("  npub : {npub}");
             println!("  nsec : {nsec}");
+            println!("\nDone in {elapsed:.1}s");
         }
         Err(error) => {
             eprintln!("error: {error}");
             std::process::exit(1);
         }
     }
+}
+
+fn clock_hms() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        % 86_400;
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3_600,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
+}
+
+fn format_count(value: u64) -> String {
+    let digits = value.to_string();
+    let first_group = digits.len() % 3;
+    let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
+    if first_group > 0 {
+        formatted.push_str(&digits[..first_group]);
+    }
+    for (index, chunk) in digits.as_bytes()[first_group..].chunks(3).enumerate() {
+        if first_group > 0 || index > 0 {
+            formatted.push(',');
+        }
+        formatted.push_str(std::str::from_utf8(chunk).expect("digits are valid UTF-8"));
+    }
+    formatted
 }
