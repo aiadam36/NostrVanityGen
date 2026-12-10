@@ -1,6 +1,8 @@
 use bech32::ToBase32;
+use k256::elliptic_curve::ff::Field;
+use k256::elliptic_curve::point::AffineCoordinates;
+use k256::{ProjectivePoint, Scalar};
 use rand::thread_rng;
-use secp256k1::{Keypair, Secp256k1};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc::Sender};
 
@@ -13,14 +15,17 @@ pub fn run(
     counters: Arc<Vec<AtomicU64>>,
     result_sender: Sender<Result<(String, String), String>>,
 ) {
-    let secp = Secp256k1::new();
     let mut rng = thread_rng();
+    let mut secret = Scalar::random(&mut rng);
+    while bool::from(secret.is_zero()) {
+        secret = Scalar::random(&mut rng);
+    }
+    let mut point = ProjectivePoint::GENERATOR * secret;
     let mut attempts = 0u64;
 
     while !done.load(Ordering::Relaxed) {
-        let keypair = Keypair::new(&secp, &mut rng);
-        let (xonly_public_key, _) = keypair.x_only_public_key();
-        let public_bytes = xonly_public_key.serialize();
+        let affine = point.to_affine();
+        let public_bytes = affine.x();
         attempts += 1;
 
         if attempts.is_multiple_of(1024) {
@@ -36,21 +41,64 @@ pub fn run(
                 .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
             {
-                let result = encode_keypair(&public_bytes, &keypair);
+                let result = encode_keypair(&public_bytes[..], &secret);
                 let _ = result_sender.send(result);
             }
             break;
+        }
+
+        point += ProjectivePoint::GENERATOR;
+        secret += Scalar::ONE;
+        if bool::from(secret.is_zero()) {
+            point += ProjectivePoint::GENERATOR;
+            secret += Scalar::ONE;
         }
     }
 
     counters[worker_id].store(attempts, Ordering::Relaxed);
 }
 
-fn encode_keypair(public_bytes: &[u8; 32], keypair: &Keypair) -> Result<(String, String), String> {
+fn encode_keypair(public_bytes: &[u8], secret: &Scalar) -> Result<(String, String), String> {
     let npub = bech32::encode("npub", public_bytes.to_base32(), bech32::Variant::Bech32)
         .map_err(|error| format!("failed to encode npub: {error}"))?;
-    let secret_bytes = keypair.secret_key().secret_bytes();
+    let secret_bytes = secret.to_bytes();
     let nsec = bech32::encode("nsec", secret_bytes.to_base32(), bech32::Variant::Bech32)
         .map_err(|error| format!("failed to encode nsec: {error}"))?;
     Ok((npub, nsec))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run;
+    use bech32::FromBase32;
+    use k256::elliptic_curve::ff::PrimeField;
+    use k256::elliptic_curve::point::AffineCoordinates;
+    use k256::{ProjectivePoint, Scalar};
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::sync::{Arc, mpsc};
+
+    #[test]
+    fn found_secret_independently_derives_the_npub() {
+        let (target, mask) = crate::matcher::prefix_to_bitmask("q").unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let counters = Arc::new(vec![AtomicU64::new(0)]);
+        let (sender, receiver) = mpsc::channel();
+
+        run(0, &target, &mask, done, counters, sender);
+        let (npub, nsec) = receiver.recv().unwrap().unwrap();
+
+        let (npub_hrp, npub_data, _) = bech32::decode(&npub).unwrap();
+        let (nsec_hrp, nsec_data, _) = bech32::decode(&nsec).unwrap();
+        assert_eq!(npub_hrp, "npub");
+        assert_eq!(nsec_hrp, "nsec");
+
+        let secret_bytes: [u8; 32] = Vec::<u8>::from_base32(&nsec_data)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let secret = Option::<Scalar>::from(Scalar::from_repr(secret_bytes.into())).unwrap();
+        let derived_x: [u8; 32] = (ProjectivePoint::GENERATOR * secret).to_affine().x().into();
+        let encoded_x = Vec::<u8>::from_base32(&npub_data).unwrap();
+        assert_eq!(encoded_x, derived_x);
+    }
 }
