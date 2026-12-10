@@ -45,13 +45,19 @@ mod tests {
 
     #[test]
     fn encodes_prefix_with_partial_byte() {
-        assert_eq!(prefix_to_bitmask("qp").unwrap(), (vec![0x00, 0x40], vec![0xff, 0xc0]));
+        assert_eq!(
+            prefix_to_bitmask("qp").unwrap(),
+            (vec![0x00, 0x40], vec![0xff, 0xc0])
+        );
     }
 
     #[test]
     fn encodes_non_byte_aligned_prefix() {
         // "adam" maps to 20 bits, padded with four zero bits.
-        assert_eq!(prefix_to_bitmask("adam").unwrap(), (vec![0xeb, 0x7b, 0xb0], vec![0xff, 0xff, 0xf0]));
+        assert_eq!(
+            prefix_to_bitmask("adam").unwrap(),
+            (vec![0xeb, 0x7b, 0xb0], vec![0xff, 0xff, 0xf0])
+        );
     }
 
     #[test]
