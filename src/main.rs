@@ -16,7 +16,7 @@ struct Args {
     #[arg(short, long, value_name = "PREFIX")]
     target: String,
 
-    /// Number of parallel worker processes
+    /// Number of parallel worker threads
     #[arg(short, long, default_value_t = default_workers(), value_name = "N")]
     workers: usize,
 
