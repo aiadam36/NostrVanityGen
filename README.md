@@ -4,10 +4,10 @@ Nostr vanity public key generator
 
 ## How To Use
 
-Install requirements:
+Build with Cargo:
 
 ```bash
-pip install -r requirements.txt
+cargo build --release
 ```
 
 And refer below...
@@ -15,11 +15,11 @@ And refer below...
 ### Example commands
 
 ```bash
-python3 main.py -t adam -w 4 # find 'adam' with 4 background processes
+./target/release/NostrVanityGen -t adam -w 4 # find 'adam' with 4 background processes
 ```
 
 ```bash
-python3 main.py --target adam --workers 4 # same as above
+./target/release/NostrVanityGen --target adam --workers 4 # same as above
 ```
 
 ## Contributing
