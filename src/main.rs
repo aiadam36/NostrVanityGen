@@ -74,12 +74,30 @@ fn main() {
 
     println!("Searching : npub1{}...", args.target);
     println!("Workers   : {}", args.workers);
+    let prefix_len = args.target.chars().count();
+    if prefix_len > 8 {
+        println!("Warning   : prefixes longer than 8 characters may take a very long time");
+    }
+    println!(
+        "Expected attempts: 32^{prefix_len} = {}",
+        expected_attempts(prefix_len)
+    );
     if args.verbose {
         println!("Verbose   : on");
     }
     println!();
 
     let done = Arc::new(AtomicBool::new(false));
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let signal_done = Arc::clone(&done);
+    let signal_interrupted = Arc::clone(&interrupted);
+    if let Err(error) = ctrlc::set_handler(move || {
+        signal_interrupted.store(true, Ordering::Relaxed);
+        signal_done.store(true, Ordering::Relaxed);
+    }) {
+        eprintln!("error: failed to install Ctrl+C handler: {error}");
+        std::process::exit(1);
+    }
     let counters = Arc::new(
         (0..args.workers)
             .map(|_| AtomicU64::new(0))
@@ -153,9 +171,11 @@ fn main() {
                 return Err("a worker thread panicked".to_string());
             }
         }
-        result_receiver
-            .recv()
-            .map_err(|error| format!("failed to receive worker result: {error}"))?
+        match result_receiver.try_recv() {
+            Ok(result) => result.map(Some),
+            Err(_) if interrupted.load(Ordering::Relaxed) => Ok(None),
+            Err(error) => Err(format!("failed to receive worker result: {error}")),
+        }
     });
 
     let elapsed = start.elapsed().as_secs_f64();
@@ -171,7 +191,7 @@ fn main() {
         .join("  |  ");
 
     match result {
-        Ok((npub, nsec)) => {
+        Ok(Some((npub, nsec))) => {
             println!("\nFound after {} total attempts!", format_count(total));
             println!("  {per_worker}\n");
             println!("  npub : {npub}");
@@ -181,6 +201,11 @@ fn main() {
         Err(error) => {
             eprintln!("error: {error}");
             std::process::exit(1);
+        }
+        Ok(None) => {
+            println!("\nStopped after {} total attempts.", format_count(total));
+            println!("  {per_worker}");
+            println!("Done in {elapsed:.1}s");
         }
     }
 }
@@ -213,4 +238,25 @@ fn format_count(value: u64) -> String {
         formatted.push_str(std::str::from_utf8(chunk).expect("digits are valid UTF-8"));
     }
     formatted
+}
+
+fn expected_attempts(prefix_len: usize) -> String {
+    let mut digits = vec![1u8];
+    for _ in 0..prefix_len {
+        let mut carry = 0u16;
+        for digit in &mut digits {
+            let value = u16::from(*digit) * 32 + carry;
+            *digit = (value % 10) as u8;
+            carry = value / 10;
+        }
+        while carry > 0 {
+            digits.push((carry % 10) as u8);
+            carry /= 10;
+        }
+    }
+    digits
+        .iter()
+        .rev()
+        .map(|digit| char::from(b'0' + *digit))
+        .collect()
 }

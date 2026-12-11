@@ -5,6 +5,7 @@ use k256::{ProjectivePoint, Scalar};
 use rand::thread_rng;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc::Sender};
+use zeroize::Zeroize;
 
 /// Generates keys until this worker finds a match or another worker finishes.
 pub fn run(
@@ -56,14 +57,16 @@ pub fn run(
     }
 
     counters[worker_id].store(attempts, Ordering::Relaxed);
+    secret.zeroize();
 }
 
 fn encode_keypair(public_bytes: &[u8], secret: &Scalar) -> Result<(String, String), String> {
     let npub = bech32::encode("npub", public_bytes.to_base32(), bech32::Variant::Bech32)
         .map_err(|error| format!("failed to encode npub: {error}"))?;
-    let secret_bytes = secret.to_bytes();
-    let nsec = bech32::encode("nsec", secret_bytes.to_base32(), bech32::Variant::Bech32)
-        .map_err(|error| format!("failed to encode nsec: {error}"))?;
+    let mut secret_bytes = secret.to_bytes();
+    let nsec_result = bech32::encode("nsec", secret_bytes.to_base32(), bech32::Variant::Bech32);
+    secret_bytes.zeroize();
+    let nsec = nsec_result.map_err(|error| format!("failed to encode nsec: {error}"))?;
     Ok((npub, nsec))
 }
 
@@ -76,6 +79,7 @@ mod tests {
     use k256::{ProjectivePoint, Scalar};
     use std::sync::atomic::{AtomicBool, AtomicU64};
     use std::sync::{Arc, mpsc};
+    use zeroize::Zeroize;
 
     #[test]
     fn found_secret_independently_derives_the_npub() {
@@ -92,13 +96,15 @@ mod tests {
         assert_eq!(npub_hrp, "npub");
         assert_eq!(nsec_hrp, "nsec");
 
-        let secret_bytes: [u8; 32] = Vec::<u8>::from_base32(&nsec_data)
+        let mut secret_bytes: [u8; 32] = Vec::<u8>::from_base32(&nsec_data)
             .unwrap()
             .try_into()
             .unwrap();
-        let secret = Option::<Scalar>::from(Scalar::from_repr(secret_bytes.into())).unwrap();
+        let mut secret = Option::<Scalar>::from(Scalar::from_repr(secret_bytes.into())).unwrap();
+        secret_bytes.zeroize();
         let derived_x: [u8; 32] = (ProjectivePoint::GENERATOR * secret).to_affine().x().into();
         let encoded_x = Vec::<u8>::from_base32(&npub_data).unwrap();
         assert_eq!(encoded_x, derived_x);
+        secret.zeroize();
     }
 }
