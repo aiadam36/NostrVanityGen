@@ -48,9 +48,11 @@ pub fn run(
             break;
         }
 
-        let affine_points = <ProjectivePoint as BatchNormalize<[ProjectivePoint]>>::batch_normalize(
-            &points[..batch_len],
-        );
+        // The array implementation keeps both the inversion scratch space and
+        // affine output on the stack, avoiding two heap allocations per batch.
+        let affine_points = <ProjectivePoint as BatchNormalize<
+            [ProjectivePoint; BATCH_SIZE],
+        >>::batch_normalize(&points);
         for (index, affine) in affine_points.iter().enumerate() {
             let public_bytes = affine.x();
             attempts += 1;
