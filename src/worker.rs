@@ -1,11 +1,14 @@
 use bech32::ToBase32;
 use k256::elliptic_curve::ff::Field;
 use k256::elliptic_curve::point::AffineCoordinates;
+use k256::elliptic_curve::BatchNormalize;
 use k256::{ProjectivePoint, Scalar};
 use rand::thread_rng;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc::Sender};
 use zeroize::Zeroize;
+
+const BATCH_SIZE: usize = 32;
 
 /// Generates keys until this worker finds a match or another worker finishes.
 pub fn run(
@@ -23,40 +26,63 @@ pub fn run(
     }
     let mut point = ProjectivePoint::GENERATOR * secret;
     let mut attempts = 0u64;
+    let mut points = [ProjectivePoint::IDENTITY; BATCH_SIZE];
+    let mut secrets = [Scalar::ZERO; BATCH_SIZE];
 
     while !done.load(Ordering::Relaxed) {
-        let affine = point.to_affine();
-        let public_bytes = affine.x();
-        attempts += 1;
+        let mut batch_len = 0;
+        while batch_len < BATCH_SIZE && !done.load(Ordering::Relaxed) {
+            points[batch_len] = point;
+            secrets[batch_len] = secret;
+            batch_len += 1;
 
-        if attempts.is_multiple_of(1024) {
-            counters[worker_id].store(attempts, Ordering::Relaxed);
+            point += ProjectivePoint::GENERATOR;
+            secret += Scalar::ONE;
+            if bool::from(secret.is_zero()) {
+                point += ProjectivePoint::GENERATOR;
+                secret += Scalar::ONE;
+            }
         }
 
-        let matches = mask.iter().zip(target).zip(public_bytes.iter()).all(
-            |((&mask_byte, &target_byte), &public_byte)| public_byte & mask_byte == target_byte,
-        );
-
-        if matches {
-            if done
-                .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-            {
-                let result = encode_keypair(&public_bytes[..], &secret);
-                let _ = result_sender.send(result);
-            }
+        if batch_len == 0 {
             break;
         }
 
-        point += ProjectivePoint::GENERATOR;
-        secret += Scalar::ONE;
-        if bool::from(secret.is_zero()) {
-            point += ProjectivePoint::GENERATOR;
-            secret += Scalar::ONE;
+        let affine_points = <ProjectivePoint as BatchNormalize<[ProjectivePoint]>>::batch_normalize(
+            &points[..batch_len],
+        );
+        for (index, affine) in affine_points.iter().enumerate() {
+            let public_bytes = affine.x();
+            attempts += 1;
+
+            if attempts.is_multiple_of(1024) {
+                counters[worker_id].store(attempts, Ordering::Relaxed);
+            }
+
+            let matches = mask.iter().zip(target).zip(public_bytes.iter()).all(
+                |((&mask_byte, &target_byte), &public_byte)| public_byte & mask_byte == target_byte,
+            );
+
+            if matches
+                && done
+                    .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            {
+                let result = encode_keypair(&public_bytes[..], &secrets[index]);
+                let _ = result_sender.send(result);
+                secrets[..batch_len].zeroize();
+                break;
+            }
+
+            if done.load(Ordering::Relaxed) {
+                break;
+            }
         }
+        secrets[..batch_len].zeroize();
     }
 
     counters[worker_id].store(attempts, Ordering::Relaxed);
+    secrets.zeroize();
     secret.zeroize();
 }
 
