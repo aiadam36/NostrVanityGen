@@ -1,7 +1,15 @@
 [package]
-name = "NostrVanityGen"
+name = "nvg-cli"
 version = "0.1.0"
 edition = "2024"
+description = "Nostr vanity public key generator"
+license = "MIT"
+repository = "https://github.com/aiadam36/NostrVanityGen"
+readme = "README.md"
+
+[[bin]]
+name = "nvg"
+path = "src/main.rs"
 
 [dependencies]
 bech32 = "0.9"

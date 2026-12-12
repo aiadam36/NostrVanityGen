@@ -3,18 +3,6 @@
 version = 4
 
 [[package]]
-name = "NostrVanityGen"
-version = "0.1.0"
-dependencies = [
- "bech32",
- "clap",
- "ctrlc",
- "k256",
- "rand",
- "zeroize",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -373,6 +361,18 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+]
+
+[[package]]
+name = "nvg-cli"
+version = "0.1.0"
+dependencies = [
+ "bech32",
+ "clap",
+ "ctrlc",
+ "k256",
+ "rand",
+ "zeroize",
 ]
 
 [[package]]
