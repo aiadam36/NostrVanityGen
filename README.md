@@ -4,24 +4,30 @@ Nostr vanity public key generator
 
 ## How To Use
 
+Install with Cargo:
+
+```bash
+cargo install nvg-cli
+```
+
+### Example Commands
+
+```bash
+nvg -t adam -w 4 # find 'adam' with 4 background processes
+```
+
+```bash
+nvg --target adam --workers 4 # same as above
+```
+
+## Development
+
 Build with Cargo:
 
 ```bash
-cargo build --release
-```
-
-And refer below...
-
-### Example commands
-
-```bash
-./target/release/NostrVanityGen -t adam -w 4 # find 'adam' with 4 background processes
-```
-
-```bash
-./target/release/NostrVanityGen --target adam --workers 4 # same as above
+cargo build
 ```
 
 ## Contributing
 
-Feel free to fork the repo and submit PR
+Contributions are welcome
