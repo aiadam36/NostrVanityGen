@@ -30,11 +30,11 @@ struct Args {
     #[arg(short, long)]
     verbose: bool,
 
-    /// Measure key-generation throughput for 10 seconds
+    /// Measure key-generation throughput for N seconds
     #[arg(short, long, conflicts_with = "verbose")]
     benchmark: bool,
 
-    /// Benchmark duration in seconds (requires --benchmark)
+    /// Benchmark duration in seconds (requires -b / --benchmark)
     #[arg(
         short,
         long,
