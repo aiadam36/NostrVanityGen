@@ -8,7 +8,7 @@ mod matcher;
 mod worker;
 
 const BECH32_CHARSET: &str = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-const BENCHMARK_DURATION: Duration = Duration::from_secs(10);
+const DEFAULT_BENCHMARK_DURATION_SECONDS: u64 = 10;
 
 #[derive(Parser)]
 #[command(version, about = "Search for a Nostr npub with a desired prefix")]
@@ -33,6 +33,16 @@ struct Args {
     /// Measure key-generation throughput for 10 seconds
     #[arg(short, long, conflicts_with = "verbose")]
     benchmark: bool,
+
+    /// Benchmark duration in seconds (requires --benchmark)
+    #[arg(
+        short,
+        long,
+        value_name = "SECONDS",
+        requires = "benchmark",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    duration: Option<u64>,
 }
 
 fn default_workers() -> usize {
@@ -50,7 +60,8 @@ fn main() {
     }
 
     if args.benchmark {
-        run_benchmark(args.workers);
+        let duration = args.duration.unwrap_or(DEFAULT_BENCHMARK_DURATION_SECONDS);
+        run_benchmark(args.workers, Duration::from_secs(duration));
         return;
     }
 
@@ -229,8 +240,11 @@ fn main() {
     }
 }
 
-fn run_benchmark(workers: usize) {
-    println!("Benchmarking key generation for 10 seconds");
+fn run_benchmark(workers: usize, duration: Duration) {
+    println!(
+        "Benchmarking key generation for {} seconds",
+        duration.as_secs()
+    );
     println!("Workers: {workers}\n");
 
     let done = Arc::new(AtomicBool::new(false));
@@ -250,7 +264,7 @@ fn run_benchmark(workers: usize) {
             let worker_counters = Arc::clone(&counters);
             scope.spawn(move || worker::benchmark(worker_id, worker_done, worker_counters));
         }
-        while !done.load(Ordering::Relaxed) && start.elapsed() < BENCHMARK_DURATION {
+        while !done.load(Ordering::Relaxed) && start.elapsed() < duration {
             thread::sleep(Duration::from_millis(50));
         }
         done.store(true, Ordering::Relaxed);
@@ -265,7 +279,7 @@ fn run_benchmark(workers: usize) {
     println!("Candidates: {}", format_count(total));
     println!("Elapsed   : {elapsed:.2}s");
     println!("Speed     : {}/s", format_count(rate as u64));
-    if elapsed < BENCHMARK_DURATION.as_secs_f64() {
+    if elapsed < duration.as_secs_f64() {
         println!("Benchmark stopped early.");
     }
 }
