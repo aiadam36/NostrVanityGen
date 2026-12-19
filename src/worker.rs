@@ -10,6 +10,46 @@ use zeroize::Zeroize;
 
 const BATCH_SIZE: usize = 32;
 
+/// Measures candidate derivation throughput without matching or encoding keys.
+pub fn benchmark(worker_id: usize, done: Arc<AtomicBool>, counters: Arc<Vec<AtomicU64>>) {
+    let mut rng = thread_rng();
+    let mut secret = Scalar::random(&mut rng);
+    while bool::from(secret.is_zero()) {
+        secret = Scalar::random(&mut rng);
+    }
+    let mut point = ProjectivePoint::GENERATOR * secret;
+    let mut attempts = 0u64;
+    let mut points = [ProjectivePoint::IDENTITY; BATCH_SIZE];
+    let mut secrets = [Scalar::ZERO; BATCH_SIZE];
+
+    while !done.load(Ordering::Relaxed) {
+        for index in 0..BATCH_SIZE {
+            points[index] = point;
+            secrets[index] = secret;
+            point += ProjectivePoint::GENERATOR;
+            secret += Scalar::ONE;
+            if bool::from(secret.is_zero()) {
+                point += ProjectivePoint::GENERATOR;
+                secret += Scalar::ONE;
+            }
+        }
+
+        let affine_points =
+            <ProjectivePoint as BatchNormalize<[ProjectivePoint; BATCH_SIZE]>>::batch_normalize(
+                &points,
+            );
+        for affine in &affine_points {
+            std::hint::black_box(affine.x());
+        }
+        attempts += BATCH_SIZE as u64;
+        counters[worker_id].store(attempts, Ordering::Relaxed);
+        secrets.zeroize();
+    }
+
+    secrets.zeroize();
+    secret.zeroize();
+}
+
 /// Generates keys until this worker finds a match or another worker finishes.
 pub fn run(
     worker_id: usize,
@@ -50,9 +90,10 @@ pub fn run(
 
         // The array implementation keeps both the inversion scratch space and
         // affine output on the stack, avoiding two heap allocations per batch.
-        let affine_points = <ProjectivePoint as BatchNormalize<
-            [ProjectivePoint; BATCH_SIZE],
-        >>::batch_normalize(&points);
+        let affine_points =
+            <ProjectivePoint as BatchNormalize<[ProjectivePoint; BATCH_SIZE]>>::batch_normalize(
+                &points,
+            );
         for (index, affine) in affine_points.iter().enumerate() {
             let public_bytes = affine.x();
             attempts += 1;

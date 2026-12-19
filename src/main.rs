@@ -8,13 +8,19 @@ mod matcher;
 mod worker;
 
 const BECH32_CHARSET: &str = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BENCHMARK_DURATION: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
 #[command(version, about = "Search for a Nostr npub with a desired prefix")]
 struct Args {
     /// Desired npub prefix to search for
-    #[arg(short, long, value_name = "PREFIX")]
-    target: String,
+    #[arg(
+        short,
+        long,
+        value_name = "PREFIX",
+        required_unless_present = "benchmark"
+    )]
+    target: Option<String>,
 
     /// Number of parallel worker threads
     #[arg(short, long, default_value_t = default_workers(), value_name = "N")]
@@ -23,6 +29,10 @@ struct Args {
     /// Print progress more aggressively
     #[arg(short, long)]
     verbose: bool,
+
+    /// Measure key-generation throughput for 10 seconds
+    #[arg(short, long, conflicts_with = "verbose")]
+    benchmark: bool,
 }
 
 fn default_workers() -> usize {
@@ -33,13 +43,27 @@ fn default_workers() -> usize {
 
 fn main() {
     let mut args = Args::parse();
-    args.target = args.target.to_lowercase();
 
-    let (target, mask) = match matcher::prefix_to_bitmask(&args.target) {
+    if args.workers == 0 {
+        eprintln!("error: workers must be at least 1");
+        std::process::exit(2);
+    }
+
+    if args.benchmark {
+        run_benchmark(args.workers);
+        return;
+    }
+
+    let Some(target_prefix) = args.target.take() else {
+        eprintln!("error: --target <PREFIX> is required unless --benchmark is used");
+        std::process::exit(2);
+    };
+    let target_prefix = target_prefix.to_lowercase();
+
+    let (target, mask) = match matcher::prefix_to_bitmask(&target_prefix) {
         Ok(bitmask) => bitmask,
         Err(error) => {
-            let invalid: String = args
-                .target
+            let invalid: String = target_prefix
                 .chars()
                 .filter(|ch| !BECH32_CHARSET.contains(*ch))
                 .collect();
@@ -53,7 +77,7 @@ fn main() {
                 .map(|ch| ch.to_string())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let reason = if args.target.is_empty() {
+            let reason = if target_prefix.is_empty() {
                 "target must not be empty".to_string()
             } else {
                 format!(
@@ -67,14 +91,9 @@ fn main() {
         }
     };
 
-    if args.workers == 0 {
-        eprintln!("error: workers must be at least 1");
-        std::process::exit(2);
-    }
-
-    println!("Searching : npub1{}...", args.target);
+    println!("Searching : npub1{}...", target_prefix);
     println!("Workers   : {}", args.workers);
-    let prefix_len = args.target.chars().count();
+    let prefix_len = target_prefix.chars().count();
     if prefix_len > 8 {
         println!("Warning   : prefixes longer than 8 characters may take a very long time");
     }
@@ -207,6 +226,47 @@ fn main() {
             println!("  {per_worker}");
             println!("Done in {elapsed:.1}s");
         }
+    }
+}
+
+fn run_benchmark(workers: usize) {
+    println!("Benchmarking key generation for 10 seconds");
+    println!("Workers: {workers}\n");
+
+    let done = Arc::new(AtomicBool::new(false));
+    let signal_done = Arc::clone(&done);
+    if let Err(error) = ctrlc::set_handler(move || {
+        signal_done.store(true, Ordering::Relaxed);
+    }) {
+        eprintln!("error: failed to install Ctrl+C handler: {error}");
+        std::process::exit(1);
+    }
+
+    let counters = Arc::new((0..workers).map(|_| AtomicU64::new(0)).collect::<Vec<_>>());
+    let start = Instant::now();
+    thread::scope(|scope| {
+        for worker_id in 0..workers {
+            let worker_done = Arc::clone(&done);
+            let worker_counters = Arc::clone(&counters);
+            scope.spawn(move || worker::benchmark(worker_id, worker_done, worker_counters));
+        }
+        while !done.load(Ordering::Relaxed) && start.elapsed() < BENCHMARK_DURATION {
+            thread::sleep(Duration::from_millis(50));
+        }
+        done.store(true, Ordering::Relaxed);
+    });
+
+    let elapsed = start.elapsed().as_secs_f64();
+    let total: u64 = counters
+        .iter()
+        .map(|counter| counter.load(Ordering::Relaxed))
+        .sum();
+    let rate = total as f64 / elapsed;
+    println!("Candidates: {}", format_count(total));
+    println!("Elapsed   : {elapsed:.2}s");
+    println!("Speed     : {}/s", format_count(rate as u64));
+    if elapsed < BENCHMARK_DURATION.as_secs_f64() {
+        println!("Benchmark stopped early.");
     }
 }
 
